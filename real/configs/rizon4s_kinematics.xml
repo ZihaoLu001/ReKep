@@ -1,0 +1,59 @@
+<!--
+  Kinematics-only MuJoCo model of the Flexiv Rizon 4s arm for IK / FK.
+
+  Derived from google-deepmind/mujoco_menagerie flexiv_rizon4/flexiv_rizon4.xml
+  (Apache-2.0; body/joint kinematic parameters retained, meshes and dynamics
+  removed).  The Rizon 4s shares the Rizon 4 kinematic chain.
+
+  Additions:
+    - site "flange": link7 -> flange transform from the official Flexiv
+      description (xyz [0, 0, 0.124], rpy [0, 0, -pi]).
+    - site "tcp": grasp center of the GN01 gripper, 0.19812 m along flange-Z
+      (closed-finger pivot calibration).  Same orientation as the flange.
+    - site "tcp_rekep": same origin as "tcp" but rotated so its local +X axis
+      is the tool approach axis (flange +Z).  ReKep's grasp cost and grasp
+      advance both assume the EE frame approaches along local +X.
+  Joint ranges are the hardware limits from the menagerie model; the IK solver
+  applies the tighter lab nominal limits on top of these.
+-->
+<mujoco model="rizon4s_kinematics">
+  <compiler angle="radian" autolimits="true"/>
+  <option gravity="0 0 0"/>
+
+  <worldbody>
+    <body name="base">
+      <body name="link1" pos="0 0 0.155" quat="0 0 0 1">
+        <inertial pos="0 0 0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+            <joint name="joint1" axis="0 0 1" range="-2.8798 2.8798"/>
+        <body name="link2" pos="0 0.03 0.21">
+          <inertial pos="0 0 0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+            <joint name="joint2" axis="0 1 0" range="-2.3562 2.3562"/>
+          <body name="link3" pos="0 0.035 0.205">
+            <inertial pos="0 0 0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+            <joint name="joint3" axis="0 0 1" range="-3.0543 3.0543"/>
+            <body name="link4" pos="-0.02 -0.03 0.19" quat="0 0 0 1">
+              <inertial pos="0 0 0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+            <joint name="joint4" axis="0 1 0" range="-1.9548 2.7751"/>
+              <body name="link5" pos="-0.02 0.025 0.195" quat="0 0 0 1">
+                <inertial pos="0 0 0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+            <joint name="joint5" axis="0 0 1" range="-3.0543 3.0543"/>
+                <body name="link6" pos="0 0.03 0.19">
+                  <inertial pos="0 0 0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+            <joint name="joint6" axis="0 1 0" range="-1.4835 4.6251"/>
+                  <body name="link7" pos="-0.015 0.073 0.11" quat="0.707107 0 -0.707107 0">
+                    <inertial pos="0 0 0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+            <joint name="joint7" axis="0 0 1" range="-3.0543 3.0543"/>
+                    <site name="flange" pos="0 0 0.124" quat="0 0 0 1"/>
+                    <site name="tcp" pos="0 0 0.32212" quat="0 0 0 1"/>
+                    <!-- quat = Rz(-pi) * Ry(-pi/2): +X = flange +Z (approach axis) -->
+                    <site name="tcp_rekep" pos="0 0 0.32212" quat="0 0.70710678 0 0.70710678"/>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

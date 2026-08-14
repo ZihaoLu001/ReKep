@@ -1,0 +1,134 @@
+# ReKep on a real Flexiv Rizon 4s + GN01 gripper + one fixed ZED 2i.
+#
+# Structure mirrors ../configs/config.yaml (upstream) so the unmodified
+# upstream solvers/proposer consume the same keys.  All frames: world = robot
+# base frame, meters, z-up, quaternions xyzw (upstream convention).
+#
+# Workspace numbers come from the Adaptive Robotics Lab setup:
+#   - safety box (flexiv_control actahead_lab profile): x [0.25,0.95],
+#     y [-0.45,0.45], z [0.01,0.70]  (TCP box; enforced robot-side)
+#   - table surface center [0.43, -0.015, -0.021], 1.48 x 0.59 m
+# bounds_min/max below are the ReKep planning/keypoint/SDF box: z reaches
+# below the EE floor so that keypoints and SDF include tabletop objects.
+
+device: &device 'cuda'
+seed: &seed 0
+
+main:
+  interpolate_pos_step_size: &interpolate_pos_step_size 0.05
+  interpolate_rot_step_size: &interpolate_rot_step_size 0.34
+  grasp_depth: 0.10          # EE local +x advance at grasp; halved back-off at subgoal
+  constraint_tolerance: 0.10
+  bounds_min: &bounds_min [0.20, -0.45, -0.03]
+  bounds_max: &bounds_max [0.95, 0.45, 0.70]
+  sdf_voxel_size: 0.01
+  vlm_camera: 0
+  action_steps_per_iter: 5
+  seed: *seed
+
+env:
+  video_cache_size: 2000
+  bounds_min: *bounds_min
+  bounds_max: *bounds_max
+  interpolate_pos_step_size: *interpolate_pos_step_size
+  interpolate_rot_step_size: *interpolate_rot_step_size
+
+  table_z: -0.021            # measured table surface height in base frame
+
+  robot:
+    backend: mock            # 'flexiv' on the real system | 'mock' for dry runs
+    serial: "Rizon4s-062626" # RDK v1.x connects by serial, not IP
+    gripper_device_name: "Flexiv-GN01"       # Flexiv Elements device name
+    tool_name: "Flexiv-GN01_copy"            # calibrated tool: flange->grasp center 0.19812 m
+    control_hz: 10.0
+    max_linear_vel: 0.12     # m/s (lab safety profile caps 0.15)
+    max_angular_vel: 0.40    # rad/s (lab cap 0.45)
+    max_contact_wrench: [30.0, 30.0, 30.0, 4.0, 4.0, 4.0]  # N, Nm (lab hard stop: 40/5)
+    ee_z_min: -0.016         # hard TCP z floor = table_z + 5 mm (fingertip protection)
+    reset_joint_pos: [-0.060643, -0.399306, 0.0664, 1.68551, -0.023446, 0.496654, 0.022192]
+    home_tolerance_rad: 0.09 # warn if start posture drifts beyond this (lab home gate)
+
+  gripper:
+    open_width: 0.085        # calibrated GN01 open width (lab canonical)
+    close_width: 0.002
+    speed: 0.05              # m/s (GN01 max 0.2)
+    force: 15.0              # N force limit; ALWAYS force-limited Move, never blind Grasp
+    air_close_width: 0.0006  # measured width when closed on nothing
+    min_held_width: 0.006    # width above air-close that counts as "object held"
+
+  camera:
+    0:
+      backend: mock          # 'zed' on the real system | 'mock' for dry runs
+      zed_serial: 38749953
+      resolution: [1280, 720]      # HD720
+      depth_mode: NEURAL
+      # Factory-rectified left-camera intrinsics (ZED SDK, HD720):
+      intrinsics: [[522.8624267578, 0.0, 632.5354614258],
+                   [0.0, 522.8624267578, 351.3446044922],
+                   [0.0, 0.0, 1.0]]
+      # T_base_camera (camera -> base, p_base = T @ p_cam), touch-validated
+      # hand-eye result (2026-07, validated 3.9 mm on independent touch):
+      extrinsics_pos: [0.8453962103781344, -0.2429596665862211, 0.35718097756619943]
+      extrinsics_quat_wxyz: [0.37522777972504046, -0.8103673688378333, -0.4220866043515069, 0.15605043823225262]
+
+  tracker:
+    backend: dinov2          # 'dinov2' (paper method, single view) | 'oracle' (mock only)
+    match_top_k: 100
+    cosine_cutoff: 0.6
+    outlier_m: 2.0
+    smooth_window: 10
+    register_radius: 0.02    # m; feature aggregation radius at registration
+
+mock_scene:
+  table_z: -0.021
+  table_x_range: [0.15, 1.08]
+  table_y_range: [-0.46, 0.46]
+  objects:
+    - name: red_eraser
+      center: [0.55, -0.12, -0.011]
+      size: [0.06, 0.025, 0.02]
+      color: [200, 40, 40]
+    - name: blue_box
+      center: [0.55, 0.14, 0.004]
+      size: [0.10, 0.08, 0.05]
+      color: [40, 60, 200]
+
+path_solver:
+  opt_pos_step_size: 0.20
+  opt_rot_step_size: 0.78
+  opt_interpolate_pos_step_size: 0.02
+  opt_interpolate_rot_step_size: 0.10
+  max_collision_points: 60
+  sampling_maxfun: 5000
+  bounds_min: *bounds_min
+  bounds_max: *bounds_max
+  constraint_tolerance: 0.0001
+  minimizer_options:
+    maxiter: 200
+
+subgoal_solver:
+  bounds_min: *bounds_min
+  bounds_max: *bounds_max
+  sampling_maxfun: 5000
+  max_collision_points: 60
+  constraint_tolerance: 0.0001
+  minimizer_options:
+    maxiter: 200
+
+keypoint_proposer:
+  num_candidates_per_mask: 5
+  min_dist_bt_keypoints: 0.06
+  max_mask_ratio: 0.5
+  device: *device
+  bounds_min: *bounds_min
+  bounds_max: *bounds_max
+  seed: *seed
+
+constraint_generator:
+  model: chatgpt-4o-latest
+  temperature: 0.0
+  max_tokens: 2048
+
+visualizer:
+  bounds_min: *bounds_min
+  bounds_max: *bounds_max
