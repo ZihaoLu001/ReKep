@@ -1,4 +1,4 @@
-*cache*
-**/__pycache__/**
-**/*.egg-info/
-*.egg
+videos/
+__pycache__/
+*.pyc
+.pytest_cache/
