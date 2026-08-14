@@ -27,7 +27,7 @@ main:
   seed: *seed
 
 env:
-  video_cache_size: 2000
+  video_cache_size: 1200   # frames are downscaled to <=640px wide before caching
   bounds_min: *bounds_min
   bounds_max: *bounds_max
   interpolate_pos_step_size: *interpolate_pos_step_size
@@ -44,6 +44,13 @@ env:
     max_linear_vel: 0.12     # m/s (lab safety profile caps 0.15)
     max_angular_vel: 0.40    # rad/s (lab cap 0.45)
     max_contact_wrench: [30.0, 30.0, 30.0, 4.0, 4.0, 4.0]  # N, Nm (lab hard stop: 40/5)
+    # Motion clamp box for COMMANDED TCP targets (tighter than the planning
+    # bounds above, which must reach below the EE floor so keypoints/SDF can
+    # include tabletop objects).  Align the robot-side (Flexiv Elements)
+    # safety zone with THIS box at bring-up: z_min here permits table-height
+    # grasps (grasp center ~5 mm above the table surface).
+    motion_bounds_min: [0.25, -0.45, -0.016]
+    motion_bounds_max: [0.95, 0.45, 0.70]
     ee_z_min: -0.016         # hard TCP z floor = table_z + 5 mm (fingertip protection)
     reset_joint_pos: [-0.060643, -0.399306, 0.0664, 1.68551, -0.023446, 0.496654, 0.022192]
     home_tolerance_rad: 0.09 # warn if start posture drifts beyond this (lab home gate)
@@ -54,7 +61,8 @@ env:
     speed: 0.05              # m/s (GN01 max 0.2)
     force: 15.0              # N force limit; ALWAYS force-limited Move, never blind Grasp
     air_close_width: 0.0006  # measured width when closed on nothing
-    min_held_width: 0.006    # width above air-close that counts as "object held"
+    min_held_width: 0.003    # width above air-close that counts as "object held"
+                             # (objects thinner than ~3.6 mm read as not held)
 
   camera:
     0:

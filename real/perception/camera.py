@@ -55,6 +55,9 @@ class MockCamera:
 
     def get_obs(self):
         rgb, depth, points, seg = self._render()
+        # Merge room background (0) into the table id (1): one large
+        # non-object mask that the upstream max_mask_ratio filter skips.
+        seg = np.where(seg == 0, 1, seg)
         return {
             'rgb': rgb.copy(),
             'depth': depth,
@@ -106,12 +109,19 @@ class ZEDCamera:
         self._depth = sl.Mat()
         self._rt = sl.RuntimeParameters()
 
+    def _grab(self, retries=3):
+        sl = self._sl
+        for _ in range(retries):
+            if self._zed.grab(self._rt) == sl.ERROR_CODE.SUCCESS:
+                return True
+        return False
+
     def get_obs(self):
         if self._zed is None:
             self.connect()
         sl = self._sl
-        if self._zed.grab(self._rt) != sl.ERROR_CODE.SUCCESS:
-            raise RuntimeError('ZED grab failed')
+        if not self._grab():
+            raise RuntimeError('ZED grab failed after retries')
         self._zed.retrieve_image(self._img, sl.VIEW.LEFT)
         self._zed.retrieve_measure(self._depth, sl.MEASURE.DEPTH)
         bgra = self._img.get_data()
@@ -127,6 +137,7 @@ class ZEDCamera:
         points = p_cam @ self.T_base_cam[:3, :3].T + self.T_base_cam[:3, 3]
         points[depth <= 0] = np.array([0.0, 0.0, -10.0])  # invalid: far below workspace
         seg = propose_seg(rgb, points, self.table_z, backend=self.seg_backend)
+        self._last_rgb = rgb
         return {
             'rgb': rgb,
             'depth': depth,
@@ -137,4 +148,15 @@ class ZEDCamera:
         }
 
     def get_rgb(self):
-        return self.get_obs()['rgb']
+        """Lightweight video frame: image only, no depth back-projection or
+        segmentation.  Called every control tick; a dropped frame returns the
+        previous one instead of aborting the episode."""
+        if self._zed is None:
+            self.connect()
+        sl = self._sl
+        if not self._grab(retries=1):
+            return getattr(self, '_last_rgb', None)
+        self._zed.retrieve_image(self._img, sl.VIEW.LEFT)
+        rgb = np.ascontiguousarray(self._img.get_data()[..., 2::-1])
+        self._last_rgb = rgb
+        return rgb

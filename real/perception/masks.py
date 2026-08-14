@@ -17,10 +17,12 @@ import numpy as np
 def _geometric_seg(rgb, points, table_z, fg_height=0.008, eps=0.03, min_samples=40):
     from sklearn.cluster import DBSCAN
     H, W = points.shape[:2]
-    seg = np.zeros((H, W), dtype=np.int32)
+    # id 1 = everything that is not an object (table + background), so the
+    # upstream max_mask_ratio filter skips it as one large mask; objects 2+.
+    # (Clustering featureless background can stall upstream's un-capped
+    # kmeans loop and never yields useful keypoints.)
+    seg = np.ones((H, W), dtype=np.int32)
     z = points[..., 2]
-    table = np.abs(z - table_z) < fg_height
-    seg[table] = 1
     fg = (z > table_z + fg_height) & (z < table_z + 0.5) & np.isfinite(z)
     idx = np.argwhere(fg)
     if len(idx) == 0:

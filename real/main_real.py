@@ -296,4 +296,14 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     main = Main(visualize=args.visualize, robot_backend=args.robot, camera_backend=args.camera)
-    main.perform_task(args.instruction, rekep_program_dir=args.use_cached_query)
+    try:
+        main.perform_task(args.instruction, rekep_program_dir=args.use_cached_query)
+    finally:
+        # Controlled stop on every exit path (success, exception, Ctrl-C):
+        # hold position and leave streaming mode.  The gripper is left as-is
+        # on purpose -- auto-opening could drop a held object.
+        try:
+            main.env.robot.stop()
+            main.env.robot.disconnect()
+        except Exception as exc:  # noqa: BLE001
+            print(f'[main] cleanup failed: {exc}')

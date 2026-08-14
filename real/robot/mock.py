@@ -17,8 +17,10 @@ class MockRobot(RobotInterface):
         self.max_linear_vel = float(robot_config['max_linear_vel'])
         self.max_angular_vel = float(robot_config['max_angular_vel'])
         self.ee_z_min = float(robot_config['ee_z_min'])
-        self.bounds_min = np.asarray(bounds_min, dtype=np.float64)
-        self.bounds_max = np.asarray(bounds_max, dtype=np.float64)
+        # Mirror the hardware wrapper: clamp commanded targets to the motion
+        # box (tighter than the planning bounds).
+        self.bounds_min = np.asarray(robot_config.get('motion_bounds_min', bounds_min), dtype=np.float64)
+        self.bounds_max = np.asarray(robot_config.get('motion_bounds_max', bounds_max), dtype=np.float64)
         self.q = np.array(robot_config['reset_joint_pos'], dtype=np.float64)
         self.tool_pose = ik.fk_tool(self.q)
         self._target = self.tool_pose.copy()

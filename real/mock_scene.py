@@ -196,5 +196,9 @@ class MockScene:
 
         points = o + t_best[..., None] * dirs_w
         zdepth = t_best * dirs_cam_n[..., 2]
-        rgb = np.clip(color, 0, 255).astype(np.uint8)
+        # Deterministic per-pixel noise: keeps DINOv2 features non-degenerate
+        # on the flat synthetic surfaces (feature-space clustering hangs on
+        # exactly-uniform textures).
+        noise = np.random.default_rng(7).normal(0, 6.0, size=color.shape)
+        rgb = np.clip(color + noise, 0, 255).astype(np.uint8)
         return rgb, zdepth.astype(np.float32), points.astype(np.float32), seg

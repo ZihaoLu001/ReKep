@@ -86,10 +86,12 @@ This port deliberately contains **no autonomous homing and no unattended
 mode**.  Follow the lab's attended-operation practice: E-stop in hand,
 workspace clear, one operator watching.
 
-1. **Bring-up check (read-only)** — `python real/scripts/home_check.py`
-   verifies: home-posture drift < 0.09 rad, live TCP vs model FK < 5 mm
-   (catches a wrong active tool), gripper telemetry, live vs calibrated
-   intrinsics, and the measured table height.  Fix any failure before motion.
+1. **Bring-up check** — `python real/scripts/home_check.py` commands no arm
+   motion but DOES energize the arm, switch the active tool, and initialize
+   the GN01 (the jaws cycle once — keep hands clear).  It verifies:
+   home-posture drift < 0.09 rad, live TCP vs model FK < 5 mm (catches a
+   wrong active tool), gripper telemetry, live vs calibrated intrinsics, and
+   the measured table height.  Fix any failure before motion.
 2. **First-motion verification** (one-time per RDK version): confirm the
    `SendCartesianMotionForce` keyword names against the installed RDK's
    `example_py/intermediate3_non_realtime_cartesian_pure_motion_control.py`
@@ -105,11 +107,16 @@ python -m real.main_real --robot flexiv --camera zed \
     --instruction "put the red eraser into the box"
 ```
 
-Safety layers active during execution: config workspace box (targets clamped
-+ warned), hard TCP z-floor (`ee_z_min`, default table + 5 mm), per-tick pose
-jump cap, RDK `SetMaxContactWrench` (30 N / 4 Nm, under the lab's 40 N / 5 Nm
-hard stop), speed caps 0.12 m/s / 0.40 rad/s (under the lab profile's
-0.15 / 0.45), and the physical E-stop.
+Safety layers active during execution: the `motion_bounds_*` clamp box on
+every commanded target (tighter than the planning bounds; align the Flexiv
+Elements safety zone with it at bring-up), hard TCP z-floor (`ee_z_min`,
+default table + 5 mm), per-tick position AND rotation step caps anchored to
+the **measured** pose (bounding speed even if the RDK velocity kwargs are
+unavailable on the installed minor version), RDK `SetMaxContactWrench`
+(30 N / 4 Nm, under the lab's 40 N / 5 Nm hard stop), speed caps
+0.12 m/s / 0.40 rad/s (under the lab profile's 0.15 / 0.45), a controlled
+`Stop()` on every exit path (the gripper is deliberately left as-is — it may
+be holding an object), and the physical E-stop.
 
 ## Tuning knobs that matter on hardware
 
@@ -124,7 +131,12 @@ hard stop), speed caps 0.12 m/s / 0.40 rad/s (under the lab profile's
 - `gripper.force` (15 N default) and `close_width`: the GN01 is always
   commanded with force-limited `Move`; a miss closes to air
   (width ≈ 0.6 mm) and `is_grasping()` correctly reads not-held, which is
-  what triggers upstream's backtracking recovery.
+  what triggers upstream's backtracking recovery.  Held detection is
+  width-telemetry-based (`min_held_width`, default 3 mm): objects thinner
+  than ~3.6 mm read as not held — lower it (resolution is 10 µm) or use a
+  thicker test object.  A mid-transport width collapse (slip) automatically
+  releases the in-hand keypoints so the tracker re-acquires the dropped
+  object.
 - `seg_backend`: `geometric` needs a reasonably clear table; switch to
   MobileSAM for cluttered scenes.
 

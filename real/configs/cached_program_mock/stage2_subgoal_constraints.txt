@@ -1,0 +1,5 @@
+def stage2_subgoal_constraint1(end_effector, keypoints):
+    """The red eraser (keypoint 0) is 10 cm directly above the blue box top (keypoint 1)."""
+    offsetted_point = keypoints[1] + np.array([0, 0, 0.10])
+    cost = np.linalg.norm(keypoints[0] - offsetted_point)
+    return cost

@@ -59,6 +59,7 @@ class ReKepRealEnv:
         self.step_counter = 0
         self.disturbance_seq = None  # sim-only feature; accepted but unused
         self.video_cache = []
+        self._video_stamps = []
         self.video_cache_size = env_config['video_cache_size']
         self.last_cam_obs = None
         self._gripper_open_cmd = True
@@ -79,12 +80,27 @@ class ReKepRealEnv:
             print(f'[env] WARNING: start posture {drift:.3f} rad from calibrated home.')
         self.open_gripper()
         self.video_cache = []
+        self._video_stamps = []
         self.step_counter = 0
 
     # ------------------------------------------------------------ observations
 
     def get_cam_obs(self):
-        self.last_cam_obs = {0: self.camera.get_obs()}
+        obs = self.camera.get_obs()
+        # Relabel pixels on the robot arm/gripper to the non-object id (1):
+        # the fixed camera sees the arm over the table, and without this the
+        # mask proposer treats gripper points as a scene object.
+        arm_pts = self.ik.link_positions(self.get_arm_joint_postions())
+        pts = obs['points']
+        on_arm = np.zeros(pts.shape[:2], dtype=bool)
+        for a, b in zip(arm_pts[:-1], arm_pts[1:]):
+            ab = b - a
+            denom = float(ab @ ab) + 1e-12
+            t = np.clip(((pts - a) @ ab) / denom, 0.0, 1.0)
+            closest = a + t[..., None] * ab
+            on_arm |= np.linalg.norm(pts - closest, axis=-1) < 0.07
+        obs['seg'] = np.where(on_arm, 1, obs['seg'])
+        self.last_cam_obs = {0: obs}
         return self.last_cam_obs
 
     def _fresh_obs(self):
@@ -93,8 +109,19 @@ class ReKepRealEnv:
     # ------------------------------------------------------------ keypoints
 
     def register_keypoints(self, keypoints):
-        keypoints = np.asarray(keypoints, dtype=np.float64)
+        keypoints = np.asarray(keypoints, dtype=np.float64).copy()
         obs = self.last_cam_obs[0] if self.last_cam_obs is not None else self._fresh_obs()
+        # Snap each keypoint to the nearest currently observed surface point
+        # (upstream registration snaps to object meshes; this keeps cached
+        # programs honest when the scene shifted slightly since recording).
+        pts = obs['points'].reshape(-1, 3)
+        valid = np.isfinite(pts).all(axis=1) & (pts[:, 2] > self.table_z - 0.05)
+        vpts = pts[valid]
+        for i, kp in enumerate(keypoints):
+            d = np.linalg.norm(vpts - kp, axis=1)
+            j = int(np.argmin(d))
+            if d[j] < 0.03 and d[j] > 1e-6:
+                keypoints[i] = vpts[j]
         self.tracker.register(keypoints, obs['rgb'], obs['points'], obs['seg'])
         self._keypoint_objects = [self.tracker.keypoint_object(i)
                                   for i in range(len(keypoints))]
@@ -102,9 +129,9 @@ class ReKepRealEnv:
 
     def get_keypoint_positions(self):
         obs = self._fresh_obs()
-        positions = self.tracker.track(obs['rgb'], obs['points'],
-                                       skip_indices=set(self._inhand_kp.keys()))
-        if self._inhand_kp:
+        inhand = set(self._inhand_kp.keys()) if self._held else set()
+        positions = self.tracker.track(obs['rgb'], obs['points'], skip_indices=inhand)
+        if inhand:
             T_ee = frames.pose7_to_homo(self.get_ee_pose())
             for idx, p_local in self._inhand_kp.items():
                 p = (T_ee @ p_local)[:3]
@@ -127,7 +154,15 @@ class ReKepRealEnv:
     def _refresh_held(self):
         width = self.robot.get_gripper_width()
         held_threshold = self.gripper_cfg['air_close_width'] + self.gripper_cfg['min_held_width']
+        was_held = self._held
         self._held = (not self._gripper_open_cmd) and width > held_threshold
+        if was_held and not self._held:
+            # Object slipped out with the jaws still commanded closed: stop
+            # rigid propagation so the tracker re-acquires the dropped object.
+            print('[env] grasp lost (jaw width collapsed); releasing in-hand keypoints')
+            self._grasped_object_id = None
+            self._inhand_kp = {}
+            self._held_points_ee = None
 
     # ------------------------------------------------------------ robot state
 
@@ -148,17 +183,22 @@ class ReKepRealEnv:
     def get_sdf_voxels(self, resolution, exclude_robot=True, exclude_obj_in_hand=True):
         obs = self.last_cam_obs[0] if self.last_cam_obs is not None else self._fresh_obs()
         exclude_spheres = []
-        exclude_boxes = []
         if exclude_robot:
             link_pts = self.ik.link_positions(self.get_arm_joint_postions())
-            exclude_spheres = arm_exclusion_spheres(link_pts)
-        if exclude_obj_in_hand and self._held:
-            c = self.get_ee_pos()
-            exclude_boxes = [(c - 0.12, c + 0.12)]
+            # Arm links get generous capsules; the wrist->TCP segment a tight
+            # one, so real obstacles adjacent to the hand (e.g. the placement
+            # target) survive in the obstacle field.
+            exclude_spheres = arm_exclusion_spheres(link_pts[:-1], radius=0.09)
+            exclude_spheres += arm_exclusion_spheres(link_pts[-2:], radius=0.055)
+        if exclude_obj_in_hand and self._held and self._held_points_ee is not None:
+            # Exclude the held object by its own frozen point cloud (identity,
+            # like upstream) instead of a large region around the EE.
+            T_ee = frames.pose7_to_homo(self.get_ee_pose())
+            held_world = self._held_points_ee @ T_ee[:3, :3].T + T_ee[:3, 3]
+            exclude_spheres += [(p, 0.025) for p in held_world[::4]]
         return compute_sdf_voxels(obs['points'], self.bounds_min, self.bounds_max,
                                   resolution, self.table_z,
-                                  exclude_spheres=exclude_spheres,
-                                  exclude_boxes=exclude_boxes)
+                                  exclude_spheres=exclude_spheres)
 
     def get_collision_points(self, noise=True):
         T_ee = frames.pose7_to_homo(self.get_ee_pose())
@@ -173,11 +213,17 @@ class ReKepRealEnv:
         self.robot.wait_tick(self.control_dt)
         self.step_counter += 1
         self._refresh_held()
-        if len(self.video_cache) < self.video_cache_size:
-            self.video_cache.append(self.camera.get_rgb())
-        else:
-            self.video_cache.pop(0)
-            self.video_cache.append(self.camera.get_rgb())
+        frame = self.camera.get_rgb()
+        if frame is not None:
+            if frame.shape[1] > 640:  # downscale to bound video-cache RAM
+                import cv2
+                scale = 640 / frame.shape[1]
+                frame = cv2.resize(frame, (640, int(frame.shape[0] * scale)))
+            self.video_cache.append(frame)
+            self._video_stamps.append(time.time())
+            if len(self.video_cache) > self.video_cache_size:
+                self.video_cache.pop(0)
+                self._video_stamps.pop(0)
 
     def _check_reached_ee(self, target_pos, target_xyzw, pos_threshold, rot_threshold):
         ee = self.get_ee_pose()
@@ -269,33 +315,35 @@ class ReKepRealEnv:
 
     def _on_grasp(self):
         """Identify the grasped object and freeze its keypoints + observed
-        points into the EE frame (rigidity assumption while in hand)."""
+        points into the EE frame (rigidity assumption while in hand).
+        Uses a FRESH observation: the cached one predates the approach."""
+        obs = self._fresh_obs()
         grasp_center = self.get_ee_pos()
-        positions = self.tracker.track(*self._track_args())
+        positions = self.tracker.track(obs['rgb'], obs['points'])
         T_ee_inv = np.linalg.inv(frames.pose7_to_homo(self.get_ee_pose()))
-        near = [i for i, p in enumerate(positions)
-                if np.linalg.norm(p - grasp_center) < 0.08]
-        if near:
-            obj_ids = [self._keypoint_objects[i] for i in near]
-            self._grasped_object_id = max(set(obj_ids), key=obj_ids.count)
+        # Bind to the object of the NEAREST keypoint: grasp stages target a
+        # keypoint, so the closest one is the grasped object.  A proximity
+        # vote can be outvoted by a nearby other object's keypoints.
+        dists = np.linalg.norm(positions - grasp_center, axis=1)
+        j = int(np.argmin(dists))
+        if dists[j] < 0.15:
+            self._grasped_object_id = self._keypoint_objects[j]
             for i, obj in enumerate(self._keypoint_objects):
                 if obj == self._grasped_object_id:
                     self._inhand_kp[i] = T_ee_inv @ np.append(positions[i], 1.0)
-        # Held-object collision cloud from the last observation.
-        if self.last_cam_obs is not None:
-            pts = self.last_cam_obs[0]['points'].reshape(-1, 3)
-            keep = (np.isfinite(pts).all(axis=1)
-                    & (np.linalg.norm(pts - grasp_center, axis=1) < 0.07)
-                    & (pts[:, 2] > self.table_z + 0.005))
-            pts = pts[keep]
-            if len(pts) > 100:
-                pts = pts[np.random.default_rng(0).choice(len(pts), 100, replace=False)]
-            if len(pts):
-                self._held_points_ee = pts @ T_ee_inv[:3, :3].T + T_ee_inv[:3, 3]
-
-    def _track_args(self):
-        obs = self.last_cam_obs[0] if self.last_cam_obs is not None else self._fresh_obs()
-        return obs['rgb'], obs['points']
+        else:
+            print(f'[env] held object could not be bound to a keypoint '
+                  f'(nearest at {dists[j]:.3f} m)')
+        # Held-object collision cloud from the fresh observation.
+        pts = obs['points'].reshape(-1, 3)
+        keep = (np.isfinite(pts).all(axis=1)
+                & (np.linalg.norm(pts - grasp_center, axis=1) < 0.07)
+                & (pts[:, 2] > self.table_z + 0.005))
+        pts = pts[keep]
+        if len(pts) > 100:
+            pts = pts[np.random.default_rng(0).choice(len(pts), 100, replace=False)]
+        if len(pts):
+            self._held_points_ee = pts @ T_ee_inv[:3, :3].T + T_ee_inv[:3, 3]
 
     def get_last_og_gripper_action(self):
         return 1.0 if self._gripper_open_cmd else 0.0
@@ -334,7 +382,14 @@ class ReKepRealEnv:
         if save_path is None:
             save_path = os.path.join(
                 save_dir, f'{datetime.datetime.now().strftime("%Y-%m-%d-%H-%M-%S")}.mp4')
-        writer = imageio.get_writer(save_path, fps=max(int(1.0 / self.control_dt), 1))
+        # Real-time playback: fps from the measured frame timestamps (real
+        # ticks take much longer than control_dt on hardware).
+        if len(self._video_stamps) > 5:
+            dts = np.diff(self._video_stamps)
+            fps = float(np.clip(1.0 / max(np.median(dts), 1e-3), 1, 30))
+        else:
+            fps = 1.0 / self.control_dt
+        writer = imageio.get_writer(save_path, fps=fps)
         for rgb in self.video_cache:
             writer.append_data(rgb)
         writer.close()

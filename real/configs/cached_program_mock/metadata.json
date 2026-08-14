@@ -1,0 +1,26 @@
+{
+  "init_keypoint_positions": [
+    [
+      0.55,
+      -0.12,
+      -0.001
+    ],
+    [
+      0.55,
+      0.14,
+      0.029
+    ]
+  ],
+  "num_keypoints": 2,
+  "num_stages": 3,
+  "grasp_keypoints": [
+    0,
+    -1,
+    -1
+  ],
+  "release_keypoints": [
+    -1,
+    -1,
+    0
+  ]
+}

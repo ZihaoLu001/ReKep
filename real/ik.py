@@ -26,8 +26,10 @@ from scipy.spatial.transform import Rotation as R
 
 _XML_PATH = os.path.join(os.path.dirname(__file__), 'configs', 'rizon4s_kinematics.xml')
 
-# Lab nominal joint limits (tighter than hardware; flexiv_control safety.py).
-RIZON4S_Q_LOWER = np.array([-2.79, -2.27, -2.97, -1.87, -2.97, -1.74, -2.97])
+# Intersection of the lab nominal limits (flexiv_control safety.py) and the
+# hardware envelope (menagerie model): joint 6's nominal lower (-1.74) lies
+# outside the hardware range, so the hardware value binds there.
+RIZON4S_Q_LOWER = np.array([-2.79, -2.27, -2.97, -1.87, -2.97, -1.4835, -2.97])
 RIZON4S_Q_UPPER = np.array([2.79, 2.27, 2.97, 1.87, 2.97, 4.45, 2.97])
 
 

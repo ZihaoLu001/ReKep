@@ -34,17 +34,29 @@ def compute_sdf_voxels(points, bounds_min, bounds_max, resolution, table_z,
         occ = ndimage.binary_dilation(occ, iterations=1)
 
     if np.any(occ) and (len(exclude_spheres) or len(exclude_boxes)):
-        xs = bounds_min[0] + (np.arange(shape[0]) + 0.5) * resolution
-        ys = bounds_min[1] + (np.arange(shape[1]) + 0.5) * resolution
-        zs = bounds_min[2] + (np.arange(shape[2]) + 0.5) * resolution
-        gx, gy, gz = np.meshgrid(xs, ys, zs, indexing='ij')
+        # Clear each sphere via a local cube slice (cheap even for many
+        # spheres); ball masks are cached per voxel radius.
+        ball_cache = {}
         for center, radius in exclude_spheres:
-            d2 = (gx - center[0])**2 + (gy - center[1])**2 + (gz - center[2])**2
-            occ[d2 < radius**2] = False
-        for lo, hi in exclude_boxes:
-            box = ((gx >= lo[0]) & (gx <= hi[0]) & (gy >= lo[1]) & (gy <= hi[1])
-                   & (gz >= lo[2]) & (gz <= hi[2]))
-            occ[box] = False
+            r_vox = int(np.ceil(radius / resolution))
+            if r_vox not in ball_cache:
+                ax = np.arange(-r_vox, r_vox + 1)
+                bx, by, bz = np.meshgrid(ax, ax, ax, indexing='ij')
+                ball_cache[r_vox] = (bx**2 + by**2 + bz**2) <= r_vox**2
+            c = np.floor((np.asarray(center) - bounds_min) / resolution).astype(int)
+            lo = np.maximum(c - r_vox, 0)
+            hi = np.minimum(c + r_vox + 1, shape)
+            if np.any(lo >= hi):
+                continue
+            ball = ball_cache[r_vox][lo[0] - (c[0] - r_vox):hi[0] - (c[0] - r_vox),
+                                     lo[1] - (c[1] - r_vox):hi[1] - (c[1] - r_vox),
+                                     lo[2] - (c[2] - r_vox):hi[2] - (c[2] - r_vox)]
+            region = occ[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+            region[ball] = False
+        for lo_w, hi_w in exclude_boxes:
+            lo = np.clip(np.floor((np.asarray(lo_w) - bounds_min) / resolution).astype(int), 0, shape)
+            hi = np.clip(np.ceil((np.asarray(hi_w) - bounds_min) / resolution).astype(int), 0, shape)
+            occ[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = False
 
     if not np.any(occ):
         # All free: large negative everywhere (far from any obstacle).

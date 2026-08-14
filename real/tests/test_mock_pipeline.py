@@ -48,9 +48,12 @@ def test_render_contract(env):
     # Both mock objects visible.
     assert (o['seg'] == 2).sum() > 50, 'red eraser not visible'
     assert (o['seg'] == 3).sum() > 50, 'blue box not visible'
-    # Table points near the measured table height.
-    table_pts = o['points'][o['seg'] == 1]
-    assert abs(np.median(table_pts[:, 2]) - env.table_z) < 0.005
+    # Non-object mask (table + background) must be large enough that the
+    # upstream max_mask_ratio filter skips it.
+    assert (o['seg'] == 1).mean() > 0.5
+    # Table surface visible at the measured height in the central region.
+    central = (np.abs(o['points'][..., 0] - 0.55) < 0.1) & (np.abs(o['points'][..., 1]) < 0.05)
+    assert abs(np.median(o['points'][central][:, 2]) - env.table_z) < 0.005
 
 
 def test_object_points_world_accuracy(env, cfg):
@@ -131,3 +134,47 @@ def test_invalid_gripper_action_raises(env):
     ee = env.get_ee_pose()
     with pytest.raises(ValueError):
         env.execute_action(np.concatenate([ee, [0.5]]), precise=False)
+
+
+def test_slip_releases_inhand_keypoints(env):
+    """Regression (review finding): after a mid-transport slip, keypoints
+    must stop riding the empty hand so the tracker can re-acquire."""
+    env.reset()
+    env.get_cam_obs()
+    env.register_keypoints([[0.55, -0.12, -0.001], [0.55, 0.14, 0.029]])
+    down = frames.tool_pose_to_ee_pose(np.array([0.55, -0.12, -0.011, 0, 1, 0, 0]))
+    env.execute_action(np.concatenate([down, [1.0]]), precise=True)
+    assert env.is_grasping()
+    lift = down.copy()
+    lift[2] = 0.20
+    env.execute_action(np.concatenate([lift, [0.0]]), precise=True)
+    assert env.get_keypoint_positions()[0][2] > 0.10
+    # Force a slip: scene detaches the object and the jaws collapse to air.
+    scene = env.robot.scene
+    scene.on_gripper_open()
+    env.robot._gripper_stall_width = None
+    env.robot._gripper_target = 0.002
+    for _ in range(20):
+        env._tick()
+    assert not env.is_grasping(), 'width collapse must clear held state'
+    assert env._inhand_kp == {}, 'in-hand keypoints must be invalidated on slip'
+    kps = env.get_keypoint_positions()
+    assert kps[0][2] < 0.05, f'dropped keypoint must not ride the EE (z={kps[0][2]:.3f})'
+
+
+def test_sdf_keeps_placement_target_while_holding(env):
+    """Regression (review finding): the in-hand SDF exclusion must not erase
+    the placement target (blue box) from the obstacle field."""
+    env.reset()
+    env.get_cam_obs()
+    env.register_keypoints([[0.55, -0.12, -0.001], [0.55, 0.14, 0.029]])
+    down = frames.tool_pose_to_ee_pose(np.array([0.55, -0.12, -0.011, 0, 1, 0, 0]))
+    env.execute_action(np.concatenate([down, [1.0]]), precise=True)
+    assert env.is_grasping()
+    # Hover 5 cm above the box: the stage-3 descent replan configuration.
+    above = frames.tool_pose_to_ee_pose(np.array([0.55, 0.14, 0.08, 0, 1, 0, 0]))
+    env.execute_action(np.concatenate([above, [0.0]]), precise=True)
+    env.get_cam_obs()
+    sdf = env.get_sdf_voxels(0.01)  # default excludes: robot + in-hand
+    vox = tuple(np.floor((np.array([0.55, 0.14, 0.015]) - env.bounds_min) / 0.01).astype(int))
+    assert sdf[vox] > 0, 'placement-target box erased from SDF while holding'

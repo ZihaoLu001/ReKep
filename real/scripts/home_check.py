@@ -1,4 +1,8 @@
-"""Attended bring-up check (read-only: never commands motion).
+"""Attended bring-up check.
+
+Commands NO ARM MOTION, but is not fully passive: connect() clears faults,
+energizes the arm, switches the active tool, and initializes the GN01
+gripper (THE JAWS PHYSICALLY CYCLE once).  Keep hands clear of the gripper.
 
 Connects to the robot and camera, then verifies against the calibrated
 values in real_config.yaml:

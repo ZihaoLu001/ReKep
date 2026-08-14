@@ -62,7 +62,10 @@ class Dinov2Tracker:
                 near = torch.topk(d, k=20, largest=False).indices
             ref = feats[near].mean(dim=0)
             refs.append(ref / ref.norm())
-            ids, counts = np.unique(seg_flat[near.cpu().numpy()], return_counts=True)
+            near_ids = seg_flat[near.cpu().numpy()]
+            obj_only = near_ids[near_ids >= 2]  # ignore table/background pixels
+            vote_pool = obj_only if len(obj_only) else near_ids
+            ids, counts = np.unique(vote_pool, return_counts=True)
             obj_ids.append(int(ids[np.argmax(counts)]))
         self.ref_features = torch.stack(refs)
         self.positions = keypoints.copy()
